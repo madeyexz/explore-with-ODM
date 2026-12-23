@@ -5,6 +5,8 @@ rooftop scrap, by cutting the glowing cores on their bodies. The cities are New 
 North Beach), Taipei (Xinyi) and all of Singapore's main island. The first page asks which one; `?city=taipei` in the
 address goes straight to it.
 
+C changes between the view from behind and the courier's own eyes, which lean and tilt with the body.
+
 M opens a map of the city in play; a click on it, or on a name, takes the courier there. The names are in `src/cities.ts`.
 
 `npm install`, then `npm run dev`. `?lite` turns off shadows and thins the detail; software renderers get it by themselves.

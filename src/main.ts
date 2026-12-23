@@ -21,6 +21,7 @@ const HEAL = 40; // health back for a cleared wave
 const REST = 5; // s between waves
 const REACH = 6.5; // m the camera stands behind the courier
 const SHOULDERS = [0, 0.5, -0.5, 1, -1, 1.5, -1.5]; // rad it may swing round them to clear a wall
+const TILT = 0.7; // rad: the most the view tilts with the body in first person
 const SAFE = 1.5; // s without harm after a blow
 const SOAKED = 10; // health a fall into open water costs
 const SHORE = 2; // m: a soaked courier is put back at least this far from open water, or the next step takes them in again
@@ -200,10 +201,10 @@ async function begin(town: City): Promise<void> {
   });
 
   const controls: GearControls = {
-    aimOrigin: camera.position, aimDir: new THREE.Vector3(), heading: 0, air: { x: 0, z: 0 }, left: false, right: false, both: false,
+    aimOrigin: camera.position, aimDir: new THREE.Vector3(), heading: 0, firstPerson: false, air: { x: 0, z: 0 }, left: false, right: false, both: false,
     gas: false, tap: { forward: false, back: false, left: false, right: false }, reelWheel: 0, attack: false,
   };
-  const chest = new THREE.Vector3(), swing = new THREE.Vector3(), mark = new THREE.Vector3(), eye = new THREE.Vector3(), look = new THREE.Vector3();
+  const chest = new THREE.Vector3(), swing = new THREE.Vector3(), mark = new THREE.Vector3(), eye = new THREE.Vector3(), look = new THREE.Vector3(), up = new THREE.Vector3();
   const target = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, safe: true };
   const probe = { x: 0, y: 0, z: 0 };
 
@@ -222,6 +223,7 @@ async function begin(town: City): Promise<void> {
     controls.tap.left = pressed.has('KeyA'); controls.tap.right = pressed.has('KeyD');
     controls.reelWheel = wheel;
     controls.attack = input.attack || clicked;
+    if (pressed.has('KeyC')) controls.firstPerson = !controls.firstPerson;
     return pressed.has('KeyM');
   }
 
@@ -289,10 +291,7 @@ async function begin(town: City): Promise<void> {
   }
 
   /** The chase camera: behind and above the courier, pulled in where a building is in the way. */
-  function film(dt: number): void {
-    const cp = Math.cos(input.pitch), sp = Math.sin(input.pitch);
-    look.set(Math.sin(input.yaw) * cp, sp, Math.cos(input.yaw) * cp);
-    controls.aimDir.copy(look);
+  function chase(dt: number): void {
     eye.set(pose.focus.x || pose.x, (pose.focus.y || pose.y + 1) + 1.1, pose.focus.z || pose.z);
     // straight behind if there is room, else over the shoulder with the most of it
     let most = -1, swingTo = 0;
@@ -307,6 +306,33 @@ async function begin(town: City): Promise<void> {
     back = free < back ? free : back + (free - back) * Math.min(1, dt * 4);
     behind(swingBy, back, camera.position);
     camera.lookAt(mark.copy(camera.position).add(look));
+  }
+
+  /** The courier's own eyes: they go where the lean takes the head, and the horizon tilts with the body. The mouse alone
+   *  says where they look, so that the crosshair holds still. */
+  function see(): void {
+    courier.eyes(look, eye, up);
+    // a dive puts the head past the room the body has: from its middle out, as far as no wall is in the way
+    const x = pose.x, y = Math.min(eye.y, pose.y + 1.4), z = pose.z;
+    camera.position.set(x, y, z);
+    for (let i = 1; i <= 16; i++) {
+      mark.set(x, y, z).lerp(eye, i / 16);
+      probe.x = mark.x; probe.y = mark.y - 0.2; probe.z = mark.z;
+      if (collider.blocked(probe, 0.2, 0.4)) break;
+      camera.position.copy(mark);
+    }
+    camera.position.y = Math.max(camera.position.y, collider.groundHeight(camera.position.x, camera.position.z, camera.position.y) + 0.25);
+    camera.lookAt(mark.copy(camera.position).add(look));
+    const tilt = Math.asin(Math.max(-1, Math.min(1, up.z * Math.sin(input.yaw) - up.x * Math.cos(input.yaw)))); // to the right
+    camera.rotateZ(-TILT * Math.tanh(tilt / TILT));
+  }
+
+  function film(dt: number): void {
+    const cp = Math.cos(input.pitch), sp = Math.sin(input.pitch);
+    look.set(Math.sin(input.yaw) * cp, sp, Math.cos(input.yaw) * cp);
+    controls.aimDir.copy(look);
+    if (controls.firstPerson) see(); else chase(dt);
+    camera.near = controls.firstPerson ? 0.08 : 0.2; // the own arms are close
     const fov = 68 + Math.min(20, gear.speed * 0.25);
     camera.fov += (fov - camera.fov) * Math.min(1, dt * 5);
     camera.updateProjectionMatrix();
@@ -318,7 +344,7 @@ async function begin(town: City): Promise<void> {
     if (playing) play(dt);
     Object.assign(target, { x: pose.x, y: pose.y, z: pose.z, vx: pose.vx, vy: pose.vy, vz: pose.vz, safe: safe > 0 || state !== 'play' });
     if (state !== 'pause') hollows.update(dt, target);
-    courier.update(state === 'pause' ? 0 : dt, pose, gear.action, gear.slash, state === 'play' && gear.gassing);
+    courier.update(state === 'pause' ? 0 : dt, pose, gear.action, gear.slash, state === 'play' && gear.gassing, controls.firstPerson);
     film(dt);
     cables.forEach(({ line, from }, i) => {
       const hook = i ? gear.right : gear.left;

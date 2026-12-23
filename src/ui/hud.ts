@@ -31,6 +31,7 @@ const CONTROLS: readonly (readonly [keys: string[], action: string])[] = [
   [['Wheel'], 'Down: reel in, up: let out'],
   [['Left mouse'], 'Cut'],
   [['W', 'A', 'S', 'D'], 'Double tap: dash'],
+  [['C'], 'Change view'],
   [['M'], 'Map: go anywhere'],
   [['Esc'], 'Pause'],
 ];

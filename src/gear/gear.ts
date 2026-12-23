@@ -13,6 +13,7 @@ export interface GearControls {
   aimOrigin: THREE.Vector3;
   aimDir: THREE.Vector3;
   heading: number; // camera yaw (rad): what the direction keys are relative to
+  firstPerson: boolean; // seen from the body's own eyes: it then faces where they look
   /** W/A/S/D as a world direction on the ground plane, length <= 1. */
   air: { x: number; z: number };
   left: boolean; // Q held: the left hook
@@ -624,6 +625,8 @@ export function createGear(world: GearWorld, start: { x: number; y: number; z: n
       else if (grounded && ground === 'land') { /* a landing keeps its facing */ }
       else if (Math.hypot(c.air.x, c.air.z) >= 0.25 && !(cut && grounded)) face = Math.atan2(c.air.x, c.air.z);
     }
+    // through its own eyes the body goes with the look where no cable, wall, slide or dash turns it, and always into a cut
+    if (c.firstPerson && (cut || !(l || r || wall !== 'none' || dashT > 0 || (grounded && ground === 'slide')))) face = c.heading;
     facing.stepAngle(face, G.poseTime, dt);
     pitch.step(pitchTo, G.poseTime, dt);
     roll.step(rollTo, G.poseTime, dt);

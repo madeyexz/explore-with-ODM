@@ -11,6 +11,7 @@ const STEP_CYCLE = 0.46; // s for two steps at a full run: the time the feet are
 const ARC = { at: 1.395, half: 0.066 }; // up the pole from the grip, and half the gap between its horns
 const GRIP = { along: 0.082, palm: 0.034 }; // where a fist holds the pole, from the wrist
 const LOWER_HAND = -0.31; // the left hand's place on the pole in a cut
+const EYES = { up: 0.06, ahead: 0.1, bent: 0.14 }; // m from the head's joint; bent: further ahead as it looks down, past the chest
 const BESIDE = 0.27; // how far to the right the pole passes, so that its butt clears the trunk and the reel
 
 type Vec = readonly [x: number, y: number, z: number]; // x to the courier's left, y up, z ahead
@@ -81,6 +82,8 @@ const POSES = {
   ],
 } satisfies Record<string, Aim>;
 
+const HOLD_LOW: Aim = [['upperarmL', 0.6, 0, 0.8], ['forearmL', 0, 0.12, 1], ['handL', 0, 0.2, 1]];
+
 type State = 'idle' | 'run' | 'land' | 'air' | keyof typeof POSES;
 const STATES: readonly State[] = ['idle', 'run', 'land', 'air', 'dash', 'hookLeft', 'hookRight', 'hookBoth', 'slide', 'toRoof'];
 const CLIPS = ['idle', 'run', 'land', 'air'] as const;
@@ -113,7 +116,31 @@ const CUTS = {
 /** Bends of a finger's three joints (deg): hanging loose, and closed on the pole. */
 const FINGERS = { loose: [16, 24, 14], fist: [66, 82, 44], thumbLoose: [6, 8, 8], thumbFist: [22, 34, 40] } as const;
 
-export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.Object3D; launcherL: THREE.Object3D; launcherR: THREE.Object3D; update(dt: number, pose: BodyPose, action: GearAction, slash: GearSlash | null, gassing: boolean): void; dispose(): void }> {
+/** Sorts a skinned mesh's triangles so that those of the head, the neck and the scarf come last. Returns how many indices the
+ *  rest has. */
+function headLast(m: THREE.SkinnedMesh): number {
+  const { index } = m.geometry, joints = m.geometry.getAttribute('skinIndex'), weights = m.geometry.getAttribute('skinWeight');
+  const head = new Set(['head', 'neck', 'scarf1', 'scarf2', 'scarf3', 'scarf4', 'scarf5'].map((n) => m.skeleton.bones.findIndex((b) => b.name === n)));
+  const ofHead = (v: number) => { let w = 0; for (let k = 0; k < 4; k++) if (head.has(joints.getComponent(v, k))) w += weights.getComponent(v, k); return w > 0.1; };
+  const body: number[] = [], top: number[] = [];
+  for (let i = 0; i < index!.count; i += 3) {
+    const t = [index!.getX(i), index!.getX(i + 1), index!.getX(i + 2)];
+    (t.some(ofHead) ? top : body).push(...t);
+  }
+  m.geometry.setIndex([...body, ...top]);
+  return body.length;
+}
+
+interface Courier {
+  root: THREE.Object3D; launcherL: THREE.Object3D; launcherR: THREE.Object3D;
+  /** Where the eyes are now, looking along `look` (unit), and the way the body stands up. */
+  eyes(look: THREE.Vector3, at: THREE.Vector3, up: THREE.Vector3): void;
+  /** `first`: seen from its own eyes, so without its head and scarf (which still throw their shadow). */
+  update(dt: number, pose: BodyPose, action: GearAction, slash: GearSlash | null, gassing: boolean, first: boolean): void;
+  dispose(): void;
+}
+
+export async function createCourier(scene: THREE.Scene): Promise<Courier> {
   const gltf = await new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}models/courier.glb`);
   const rig = gltf.scene;
   const named = (name: string): THREE.Object3D => {
@@ -125,6 +152,7 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
   const old = ['leather', 'fabric', 'hard', 'cutter'].map((n) => meshOf(n).material);
   const look = await loadMaterials(meshOf('suit').material, meshOf('face').material);
   old.forEach((m) => m.dispose());
+  let headless = false; // drawn without the head and the scarf
   const parts = [...Object.keys(look), 'cutter'].map((name) => {
     const m = meshOf(name);
     const surface = m.geometry.getAttribute('_surface');
@@ -132,6 +160,11 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
     m.material = look[name] ?? look.hard;
     m.castShadow = m.receiveShadow = true;
     m.frustumCulled = false; // its bounds would be the rest pose's
+    if (m instanceof THREE.SkinnedMesh) {
+      const body = headLast(m);
+      m.onBeforeRender = () => m.geometry.setDrawRange(0, headless ? body : Infinity);
+      m.onBeforeShadow = () => m.geometry.setDrawRange(0, Infinity);
+    }
     return m;
   });
 
@@ -248,14 +281,15 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
     }
     setWeight(layers.run, 0);
   }
-  let runPhase = 0;
+  let runPhase = 0, backward = false; // backward: the run is played in reverse
   function stepRun(dt: number, stride: number): void {
     const cycle = contact / Math.max(stride, 0.1);
     const air = flight / Math.max(0.12, STEP_CYCLE * Math.max(1, 1.5 - stride / 18) - cycle); // cycles/s off the ground
     let left = Math.min(dt, 0.1);
     while (left > 1e-6) {
       const h = Math.min(left, 1 / 960), back = planted[Math.floor(runPhase * STEPS) % STEPS];
-      runPhase = (runPhase + h * (back ? stride / back : Math.min(air, stride * 1.2))) % 1;
+      const step = h * (back ? stride / back : Math.min(air, stride * 1.2));
+      runPhase = (runPhase + (backward ? 1 - step : step)) % 1;
       left -= h;
     }
   }
@@ -360,13 +394,14 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
   // --- every frame
   const weight = Object.fromEntries(STATES.map((s) => [s, s === 'idle' ? 1 : 0])) as Record<State, number>;
   let clock = 0, stateTime = 0, state: GearAction = 'run', under: GearAction = 'run';
-  let cutWeight = 0, kind: GearSlash['kind'] = 'right', progress = 0, flare = 0, burn = 0, dive = 0;
+  let cutWeight = 0, kind: GearSlash['kind'] = 'right', progress = 0, flare = 0, burn = 0, dive = 0, legs = 0;
   const turned = ['hips', 'spine1', 'spine2', 'chest', 'head', 'thighL', 'thighR', 'upperarmL', 'forearmL', 'handL', 'upperarmR', 'forearmR', 'handR'].map((n) => ({ b: B(n), q: B(n).quaternion.clone() })); // bones turned past the clips
   const grip = V(...CARRY.idle.at), tip = V(...CARRY.idle.tip).normalize(), at = V(), toward = V(), cutAt = V(), cutTip = V(), other = V(), pivot = V();
   let slid = CARRY.idle.slide;
 
-  function update(dt: number, pose: BodyPose, action: GearAction, slash: GearSlash | null, gassing: boolean): void {
+  function update(dt: number, pose: BodyPose, action: GearAction, slash: GearSlash | null, gassing: boolean, first: boolean): void {
     clock += dt;
+    headless = first;
     if (action !== 'slash') under = action;
     else { // the driver only says it is cutting: standing on something leaves no fall speed at all
       const standing = under === 'run' || under === 'slide' || under === 'land';
@@ -388,6 +423,15 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
     cutWeight += ((slash ? 1 : 0) - cutWeight) * ease(slash ? 30 : 11, dt);
     if (cutWeight < 0.002) cutWeight = 0;
 
+    // in first person the trunk faces the look, whichever way the run goes: the legs turn to it, or step backwards
+    let legsTo = 0;
+    if (first && state === 'run' && pose.stride > 0.3) {
+      const off = Math.atan2(pose.vx, pose.vz) - pose.yaw, way = Math.atan2(Math.sin(off), Math.cos(off));
+      if (backward ? Math.abs(way) < 1.4 : Math.abs(way) > 1.75) backward = !backward;
+      legsTo = Math.max(-1.2, Math.min(1.2, backward ? way - Math.sign(way) * Math.PI : way));
+    } else backward = false;
+    legs += (legsTo - legs) * ease(12, dt);
+
     stepRun(dt, pose.stride);
     setTime(layers.run, runPhase * layers.run.duration);
     setTime(layers.idle, clock % layers.idle.duration);
@@ -398,12 +442,26 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
     mixer.update(0);
     for (const { b, q } of turned) q.copy(b.quaternion);
 
+    if (Math.abs(legs) > 0.01) {
+      turnRig(B('spine1'), hipTurn);
+      B('hips').quaternion.premultiply(q1.setFromAxisAngle(UP, legs));
+      setRig(B('spine1'), hipTurn);
+    }
     // the legs sway on a cable
     const hanging = (weight.hookLeft + weight.hookRight + weight.hookBoth + weight.air * 0.6) / sum;
     if (hanging > 0.01) {
       const s = Math.sin(clock * 2.6) * 0.08 * hanging;
       B('thighL').quaternion.multiply(q1.setFromAxisAngle(v1.set(1, 0, 0), s));
       B('thighR').quaternion.multiply(q1.setFromAxisAngle(v1.set(1, 0, 0), -s * 0.8));
+    }
+    // the hand on the left reel is held out below the eyes in first person: up on the line, the arm would hide the view
+    const holding = first ? (weight.hookLeft + weight.hookBoth) / sum : 0;
+    if (holding > 0.01) for (const [n, x, y, z] of HOLD_LOW) {
+      const q = B(n).quaternion;
+      hipTurn.copy(q);
+      turnTo(B(n), pivot.set(x, y, z));
+      q1.copy(q);
+      q.copy(hipTurn).slerp(q1, holding);
     }
     // the trunk turns into a cut, a third at each joint; the head keeps on what is ahead
     const cut = CUTS[kind], twist = curve(cut.turn, progress) * cutWeight, bow = kind === 'down' ? smooth(0.35, 0.85, progress) * 0.5 * cutWeight : 0.12 * cutWeight;
@@ -423,7 +481,7 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
     toward.set(0, 0, 0);
     let slide = 0;
     for (const s of STATES) {
-      const c = CARRY[s], w = weight[s] / sum;
+      const c = CARRY[first && s === 'idle' ? 'run' : s], w = weight[s] / sum; // upright, the pole would be out of one's own sight
       at.addScaledVector(v1.set(...c.at), w);
       toward.addScaledVector(v1.set(...c.tip).normalize(), w);
       slide += c.slide * w;
@@ -477,6 +535,14 @@ export async function createCourier(scene: THREE.Scene): Promise<{ root: THREE.O
 
   return {
     root, launcherL: named('launcherL'), launcherR: named('launcherR'), update,
+    eyes(look, at, up) {
+      B('head').getWorldPosition(at);
+      up.set(0, 1, 0).applyQuaternion(lean.getWorldQuaternion(rootTurn));
+      const flat = Math.hypot(look.x, look.z) || 1, far = (EYES.ahead + EYES.bent * (look.y < 0 ? look.y ** 4 : 0)) / flat;
+      at.addScaledVector(up, EYES.up);
+      at.x += look.x * far;
+      at.z += look.z * far;
+    },
     dispose() {
       mixer.stopAllAction();
       mixer.uncacheRoot(rig);
