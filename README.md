@@ -11,6 +11,11 @@ M opens a map of the city in play; a click on it, or on a name, takes the courie
 
 `npm install`, then `npm run dev`. `?lite` turns off shadows and thins the detail; software renderers get it by themselves.
 
+## License
+
+The game's code is released under [The Unlicense](LICENSE). It does not cover the map data in `public/city/`, which stays
+under the Open Database License 1.0, or the CC0 models, surfaces and sky. The next section says where each part comes from.
+
 ## Where things come from
 
 - **New York:** `public/city/midtown.json` is made by `npm run city` from map tables published by bikenyc.netlify.app. They

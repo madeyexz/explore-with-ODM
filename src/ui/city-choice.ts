@@ -2,6 +2,8 @@
 import './hud.css';
 import { CITIES, addressOf } from '../cities';
 
+const REPOSITORY = 'github.com/madeyexz/explore-with-ODM';
+
 export function showCityChoice(root: HTMLElement): void {
   const page = document.createElement('main');
   page.className = 'sw-hud sw-choice';
@@ -19,6 +21,10 @@ export function showCityChoice(root: HTMLElement): void {
     link.append(picture, name);
     list.append(link);
   }
-  page.append(head, list);
+  const foot = document.createElement('footer'), code = document.createElement('a');
+  code.href = `https://${REPOSITORY}`;
+  code.textContent = REPOSITORY;
+  foot.append('Open source, The Unlicense: ', code);
+  page.append(head, list, foot);
   root.append(page);
 }
