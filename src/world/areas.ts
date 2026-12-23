@@ -64,6 +64,12 @@ export interface CityMap {
 }
 
 export function mapCity(data: CityData, lite: boolean): CityMap {
+  const steps = mapCitySteps(data, lite);
+  for (;;) { const r = steps.next(); if (r.done) return r.value; }
+}
+
+/** mapCity, in small pieces: each `yield` is a place where it may wait for the next frame. */
+export function* mapCitySteps(data: CityData, lite: boolean): Generator<void, CityMap> {
   const [x0, z0, x1, z1] = data.bounds;
   const areas = data.areas.filter((a): a is Area => a.r.length > 0 && a.r[0].length >= 6 && ORDER.includes(a.c))
     .sort((a, b) => a.l - b.l || ORDER.indexOf(a.c) - ORDER.indexOf(b.c));
@@ -72,16 +78,22 @@ export function mapCity(data: CityData, lite: boolean): CityMap {
   // ---- heights for the light and the reflections
   const grid = gridOf(2), top = new Float32Array(grid.nx * grid.nz);
   for (let j = 0, i = 0; j < grid.nz; j++) for (let c = 0; c < grid.nx; c++, i++) top[i] = heightAt(data, x0 + (c + 0.5) * grid.cell, z0 + (j + 0.5) * grid.cell);
-  for (const b of data.buildings) {
+  yield;
+  for (const [n, b] of data.buildings.entries()) {
     const y = b.g + b.t;
     fill([b.r], grid, (from, to) => { for (let i = from; i <= to; i++) if (y > top[i]) top[i] = y; });
+    if (n % 64 === 63) yield;
   }
 
   // ---- classes, and distances to where they change
   const fine = gridOf(lite ? 1.28 : 0.8), { nx, nz, cell } = fine, n = nx * nz;
   const kind = new Uint8Array(n).fill(WALK), solid = new Uint8Array(n); // yards and whatever the map leaves open count as pavement
-  for (const a of areas) { const c = ORDER.indexOf(a.c); fill(a.r, fine, (from, to) => { kind.fill(c, from, to + 1); }); }
-  for (const b of data.buildings) if (b.b < 3) fill([b.r], fine, (from, to) => { solid.fill(1, from, to + 1); });
+  yield;
+  for (const a of areas) { const c = ORDER.indexOf(a.c); fill(a.r, fine, (from, to) => { kind.fill(c, from, to + 1); }); yield; }
+  for (const [n, b] of data.buildings.entries()) {
+    if (b.b < 3) fill([b.r], fine, (from, to) => { solid.fill(1, from, to + 1); });
+    if (n % 64 === 63) yield;
+  }
   const index = (x: number, z: number) => {
     const c = Math.floor((x - x0) / cell), r = Math.floor((z - z0) / cell);
     return c < 0 || r < 0 || c >= nx || r >= nz ? -1 : r * nx + c;
@@ -121,6 +133,7 @@ export function mapCity(data: CityData, lite: boolean): CityMap {
   const kerbs: Kerb[] = [], seen = new Set<number>();
   const aside = cell * 1.1;
   for (const a of areas) for (const ring of a.r) for (let r = simple(ring), i = 0, k = r.length - 2; i < r.length; k = i, i += 2) {
+    if (i % 32 === 0) yield;
     const ax = r[k], az = r[k + 1], bx = r[i], bz = r[i + 1], len = Math.hypot(bx - ax, bz - az);
     if (len < 0.05) continue;
     const ox = (bz - az) / len, oz = -(bx - ax) / len, parts = Math.ceil(len / 6);
@@ -138,16 +151,20 @@ export function mapCity(data: CityData, lite: boolean): CityMap {
       else kerbs.push({ ax: qx, az: qz, bx: px, bz: pz, nx: -ox, nz: -oz });
     }
   }
-  for (const b of data.buildings) {
+  for (const [n, b] of data.buildings.entries()) {
     if (b.b >= 3) continue;
     for (let i = 0, k = b.r.length - 2; i < b.r.length; k = i, i += 2) stamp(near[1], b.r[k] / 10, b.r[k + 1] / 10, b.r[i] / 10, b.r[i + 1] / 10, 3.5);
+    if (n % 16 === 15) yield;
   }
   const signed = (d: number, inside: boolean) => Math.round(127.5 + (inside ? d : -d) / 2);
-  const pack = (half: number, value: (i: number, c: number) => number) => {
+  const pack = function* (half: number, value: (i: number, c: number) => number) {
     const w = Math.ceil(nx / half), h = Math.ceil(nz / half), px = new Uint8Array(w * h * 4);
-    for (let r = 0, o = 0; r < h; r++) for (let q = 0; q < w; q++, o += 4) {
-      const i = Math.min(nz - 1, r * half) * nx + Math.min(nx - 1, q * half);
-      for (let c = 0; c < 4; c++) px[o + c] = value(i, c);
+    for (let r = 0, o = 0; r < h; r++) {
+      for (let q = 0; q < w; q++, o += 4) {
+        const i = Math.min(nz - 1, r * half) * nx + Math.min(nx - 1, q * half);
+        for (let c = 0; c < 4; c++) px[o + c] = value(i, c);
+      }
+      if (r % 48 === 47) yield;
     }
     const tex = new THREE.DataTexture(px, w, h);
     tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -157,11 +174,12 @@ export function mapCity(data: CityData, lite: boolean): CityMap {
     tex.needsUpdate = true;
     return tex;
   };
-  const edges = pack(1, (i, c) => c === 0 ? signed(near[0][i], kind[i] === ROAD) : c === 1 ? signed(near[1][i], !solid[i]) : c === 2 ? signed(near[2][i], isGreen(kind[i])) : signed(near[3][i], kind[i] === PATH));
-  const more = pack(2, (i, c) => c === 0 ? signed(near[4][i], kind[i] === PLAZA) : c === 1 ? signed(near[5][i], kind[i] === WATER) : kind[i] === (c === 2 ? LAWN : WOOD) ? 255 : 0);
+  const edges = yield* pack(1, (i, c) => c === 0 ? signed(near[0][i], kind[i] === ROAD) : c === 1 ? signed(near[1][i], !solid[i]) : c === 2 ? signed(near[2][i], isGreen(kind[i])) : signed(near[3][i], kind[i] === PATH));
+  const more = yield* pack(2, (i, c) => c === 0 ? signed(near[4][i], kind[i] === PLAZA) : c === 1 ? signed(near[5][i], kind[i] === WATER) : kind[i] === (c === 2 ? LAWN : WOOD) ? 255 : 0);
 
   const walls = near[1];
   near.length = tests.length = 0; // 9 MB each
+  yield;
   return {
     grid, top, edges, more, kerbs, sides: streetSides(kerbs, classAt),
     class: classAt,

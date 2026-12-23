@@ -26,12 +26,17 @@ export interface CityData {
   grid: { e: [number, number]; block: [number, number] };
   terrain: { step: number; cols: number; rows: number; y: number[] }; // y in centimetres, row by row from the north
   buildings: BuildingRow[];
-  areas: { c: GroundClass; l: number; r: number[][] }[]; // rings in decimetres, the first is the outer one
+  areas: { c: GroundClass; l: number; r: number[][]; o?: 1 }[]; // rings in decimetres, the first is the outer one; o: open water, however small
   /** Past the bounds, only to be looked at: the land at the points of a wide grid (y in decimetres), the height most
    *  roofs have there (m), and the blocks next to the map. */
   far: KindGrid & { y: number[]; roofs: number; buildings: BuildingRow[] };
   /** The ground of those blocks, cell by cell. Without it a plain grid of streets goes on. */
   rim?: KindGrid;
+  /** One tile of an island (src/world/island.ts): the square it owns, which its ground and street things are drawn on;
+   *  `bounds` is wider, so that its own buildings all lie in its rasters. */
+  part?: [x0: number, z0: number, x1: number, z1: number];
+  /** The neighbours' buildings that reach into `bounds`: they shape the rasters but are drawn by their own tiles. */
+  edge?: Pick<BuildingRow, 'r' | 'g' | 'b' | 't'>[];
 }
 
 export interface Collider {

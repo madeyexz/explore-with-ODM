@@ -1,7 +1,10 @@
 // The cities to choose from. The page's address says which one is on: ?city=taipei. Without one the page asks.
 export interface City {
   id: string; name: string; map: string;
-  places: readonly (readonly [name: string, x: number, z: number])[]; // named on the map, in the map file's metres
+  /** Too big to load at once: public/city/<map>/ holds tiles that load round the player (src/world/island.ts). */
+  island?: true;
+  /** Named on the map, in the map file's metres; on an island's, only once it is enlarged `zoom` times. */
+  places: readonly (readonly [name: string, x: number, z: number, zoom?: number])[];
 }
 
 export const CITIES: readonly City[] = [
@@ -19,6 +22,14 @@ export const CITIES: readonly City[] = [
     id: 'taipei', name: 'Taipei', map: 'taipei',
     places: [['Taipei 101', 183, 391], ['City Hall', 143, -35], ['Sun Yat-sen Memorial Hall', -273, -311], ['Taipei Dome', -348, -573], ['Songshan Creative Park', -218, -753],
       ['Elephant Mountain', 950, 900], ['Tonghua Night Market', -878, 765]],
+  },
+  {
+    id: 'singapore', name: 'Singapore', map: 'singapore', island: true,
+    places: [['Marina Bay', 4300, 7300], ['Marina Bay Sands', 4585, 7596, 6], ['Gardens by the Bay', 4875, 7795, 6], ['Merlion', 3862, 7221, 6], ['Esplanade', 3973, 6889, 6], ['Singapore Flyer', 4819, 6944, 6],
+      ['Raffles Place', 3528, 7530, 6], ['Chinatown', 2727, 7574, 3], ['Orchard Road', 1335, 5230], ['Little India', 3561, 5031, 3], ['Sentosa', 378, 11356], ['Toa Payoh', 3094, 1968],
+      ['Ang Mo Kio', 2849, -1880], ['MacRitchie Reservoir', 267, 829], ['Bukit Timah Hill', -4830, -221], ['Jurong East', -8625, 2123], ['Jurong West', -12631, 1293],
+      ['Tuas', -20010, 3549], ['Woodlands', -3706, -9521], ['Punggol', 9170, -5772], ['Tampines', 13889, -210], ['Bedok', 11964, 3151], ['East Coast Park', 12084, 5200],
+      ['Changi Airport', 18863, -786]],
   },
 ];
 

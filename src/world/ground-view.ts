@@ -5,6 +5,7 @@ import type { CityData } from '../types';
 import { DISTANCE, heightAt, type CityMap } from './areas';
 import { layerOf } from './materials';
 import { farHeight } from './outskirts';
+import type { SharedUniforms } from './city-view';
 import { cityMaterial, type CityUniforms } from './sky';
 
 const PER_CHUNK = 64; // terrain quads along a chunk's side
@@ -216,10 +217,13 @@ export function createGround(data: CityData, uniforms: CityUniforms, map: CityMa
   const wide = Math.ceil((cols - 1) / PER_CHUNK), deep = Math.ceil((rows - 1) / PER_CHUNK), span = PER_CHUNK * step;
   const chunks = Array.from({ length: wide * deep }, chunk), paints = Array.from({ length: wide * deep }, chunk);
   const chunkOf = (x: number, z: number) => Math.min(deep - 1, Math.max(0, Math.floor((z - z0) / span))) * wide + Math.min(wide - 1, Math.max(0, Math.floor((x - x0) / span)));
+  // an island's tile draws its own square only: the posts of the terrain from c0, r0 to c1, r1
+  const { part } = data, mine = (x: number, z: number) => !part || (x >= part[0] && x < part[2] && z >= part[1] && z < part[3]);
+  const [c0, r0, c1, r1] = part ? [(part[0] - x0) / step, (part[1] - z0) / step, (part[2] - x0) / step, (part[3] - z0) / step] : [0, 0, cols - 1, rows - 1];
 
-  for (let cj = 0; cj < rows - 1; cj += PER_CHUNK) for (let ci = 0; ci < cols - 1; ci += PER_CHUNK) {
-    const nx = Math.min(PER_CHUNK, cols - 1 - ci), nz = Math.min(PER_CHUNK, rows - 1 - cj);
-    const { pos, nor, index } = chunks[(cj / PER_CHUNK) * wide + ci / PER_CHUNK];
+  for (let cj = r0; cj < r1; cj += PER_CHUNK) for (let ci = c0; ci < c1; ci += PER_CHUNK) {
+    const nx = Math.min(PER_CHUNK, c1 - ci), nz = Math.min(PER_CHUNK, r1 - cj);
+    const { pos, nor, index } = chunks[((cj - r0) / PER_CHUNK) * wide + (ci - c0) / PER_CHUNK];
     for (let j = cj; j <= cj + nz; j++) for (let i = ci; i <= ci + nx; i++) {
       pos.push(x0 + i * step, at(i, j), z0 + j * step);
       const gx = (at(i + 1, j) - at(i - 1, j)) / (2 * step), gz = (at(i, j + 1) - at(i, j - 1)) / (2 * step), l = Math.hypot(gx, 1, gz);
@@ -234,6 +238,7 @@ export function createGround(data: CityData, uniforms: CityUniforms, map: CityMa
   // ---- kerbs: a stone face up from the road, and the pavement falling from its top back to the level of the ground
   const kerbs = new Map<number, Chunk>(), edges: { mesh: THREE.Mesh; x: number; z: number }[] = [];
   for (const k of map.kerbs) {
+    if (!mine((k.ax + k.bx) / 2, (k.az + k.bz) / 2)) continue;
     const key = Math.floor((k.ax - x0) / KERB_CELL) * 100 + Math.floor((k.az - z0) / KERB_CELL);
     if (!kerbs.has(key)) kerbs.set(key, chunk());
     const to = kerbs.get(key)!, ya = heightAt(data, k.ax, k.az), yb = heightAt(data, k.bx, k.bz);
@@ -255,6 +260,7 @@ export function createGround(data: CityData, uniforms: CityUniforms, map: CityMa
   // ---- paint
   /** A strip along (dx, dz) from (x, z), `len` long, `wide` across, its middle on the line. */
   const strip = (kind: number, x: number, z: number, dx: number, dz: number, len: number, across: number, from = 0) => {
+    if (!mine(x, z)) return;
     const to = paints[chunkOf(x, z)], parts = Math.max(1, Math.ceil(len / 4)), h = across / 2, o = to.pos.length / 3;
     for (let q = 0; q <= parts; q++) for (const s of [-1, 1]) {
       const t = len * q / parts, px = x + dx * t - dz * h * s, pz = z + dz * t + dx * h * s;
@@ -295,8 +301,23 @@ export function createGround(data: CityData, uniforms: CityUniforms, map: CityMa
       }
     }
   }
+  if (part) {
+    // a skirt down from each edge, over the gap to the plainer land beside a tile that is not loaded
+    const skirt = chunk();
+    for (const [a, b, c, d] of [[c0, r0, c1, r0], [c1, r0, c1, r1], [c1, r1, c0, r1], [c0, r1, c0, r0]]) {
+      const n = Math.max(Math.abs(c - a), Math.abs(d - b)), o = skirt.pos.length / 3, nx = Math.sign(d - b), nz = -Math.sign(c - a);
+      for (let q = 0; q <= n; q++) {
+        const i = a + Math.sign(c - a) * q, j = b + Math.sign(d - b) * q, x = x0 + i * step, z = z0 + j * step;
+        skirt.pos.push(x, at(i, j), z, x, at(i, j) - 3, z);
+        skirt.nor.push(nx, 0, nz, nx, 0, nz);
+      }
+      for (let q = 0; q < n; q++) { const v = o + q * 2; skirt.index.push(v, v + 1, v + 2, v + 2, v + 1, v + 3); }
+    }
+    add(skirt, material, 'city-ground');
+  }
   for (const c of chunks) add({ ...c, mark: [] }, material, 'city-ground');
   for (const c of paints) add(c, paint, 'city-paint');
+  if (part) return groundView(objects, edges, material, paint, map, rim);
 
   // the land around, as far as the haze. Next to the map its squares are cut to the posts of the city's own ground
   const { far } = data, land = chunk(), cells = far.step, fine = cells / step;
@@ -318,6 +339,10 @@ export function createGround(data: CityData, uniforms: CityUniforms, map: CityMa
   }
   add(land, material, 'city-ground');
 
+  return groundView(objects, edges, material, paint, map, rim);
+}
+
+function groundView(objects: THREE.Object3D[], edges: { mesh: THREE.Mesh; x: number; z: number }[], material: THREE.Material, paint: THREE.Material, map: CityMap, rim: THREE.Texture): GroundView {
   return {
     objects,
     update(eye) { for (const e of edges) e.mesh.visible = (e.x - eye.x) ** 2 + (e.z - eye.z) ** 2 < KERB_SEEN * KERB_SEEN; },
@@ -328,6 +353,81 @@ export function createGround(data: CityData, uniforms: CityUniforms, map: CityMa
       map.edges.dispose();
       map.more.dispose();
       rim.dispose();
+    },
+  };
+}
+
+export interface LandView {
+  objects: THREE.Object3D[];
+  /** Builds again the chunks over that box, without the squares `covered` says a tile now draws. */
+  refresh(x0: number, z0: number, x1: number, z1: number): void;
+  update(eye: THREE.Vector3): void;
+  dispose(): void;
+}
+
+const LAND_CHUNK = 32, LAND_SEEN = 5200; // cells of the far grid, m
+
+/** An island's land where no tile is loaded, from its overview grid (heights in m at its points), drawn as the land past
+ *  a city's edge is. `covered(x, z)`: whether a loaded tile draws the square around that point. */
+export function createLand(far: { x0: number; z0: number; step: number; cols: number; rows: number }, height: (i: number, j: number) => number,
+  shared: SharedUniforms, block: [number, number], covered: (x: number, z: number) => boolean): LandView {
+  const none = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+  none.needsUpdate = true;
+  const field = new THREE.DataTexture(new Uint16Array(4), 1, 1, THREE.RGBAFormat, THREE.HalfFloatType);
+  field.needsUpdate = true;
+  const all = {
+    ...shared, uField: { value: field }, uFieldBox: { value: new THREE.Vector4(1e8, 1e8, 1, 1) }, // nowhere: all of it is past the edge
+    uEdges: { value: none }, uMore: { value: none }, uRim: { value: none }, uRimBox: { value: new THREE.Vector4(0, 0, 0, 0) }, uBlock: { value: new THREE.Vector2(...block) },
+  };
+  const material = cityMaterial(all, { key: 'ground', head: HEAD, colour: COLOUR, vertexHead: 'attribute vec3 aMark;\nvarying vec3 vMark;', vertex: 'vMark = aMark;' });
+  const { x0, z0, step, cols, rows } = far, at = (i: number, j: number) => height(Math.min(cols - 1, Math.max(0, i)), Math.min(rows - 1, Math.max(0, j)));
+  const chunks: { mesh: THREE.Mesh; i: number; j: number; n: number; m: number; x: number; z: number }[] = [];
+  for (let j = 0; j + 1 < rows; j += LAND_CHUNK) for (let i = 0; i + 1 < cols; i += LAND_CHUNK) {
+    const n = Math.min(LAND_CHUNK, cols - 1 - i), m = Math.min(LAND_CHUNK, rows - 1 - j), pos: number[] = [], nor: number[] = [];
+    for (let q = 0; q <= m; q++) for (let p = 0; p <= n; p++) {
+      pos.push(x0 + (i + p) * step, at(i + p, j + q), z0 + (j + q) * step);
+      const gx = (at(i + p + 1, j + q) - at(i + p - 1, j + q)) / (2 * step), gz = (at(i + p, j + q + 1) - at(i + p, j + q - 1)) / (2 * step), l = Math.hypot(gx, 1, gz);
+      nor.push(-gx / l, 1 / l, -gz / l);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('aMark', new THREE.Float32BufferAttribute(new Float32Array(pos.length), 3));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.name = 'city-land';
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    chunks.push({ mesh, i, j, n, m, x: x0 + (i + n / 2) * step, z: z0 + (j + m / 2) * step });
+  }
+  const index = (c: (typeof chunks)[number]) => {
+    const list: number[] = [];
+    for (let q = 0; q < c.m; q++) for (let p = 0; p < c.n; p++) {
+      if (covered(x0 + (c.i + p + 0.5) * step, z0 + (c.j + q + 0.5) * step)) continue;
+      const a = q * (c.n + 1) + p, s = a + c.n + 1;
+      list.push(a, s, a + 1, a + 1, s, s + 1);
+    }
+    c.mesh.geometry.setIndex(list);
+    c.mesh.visible = list.length > 0;
+  };
+  for (const c of chunks) index(c);
+  const span = LAND_CHUNK * step;
+  let eye = new THREE.Vector3();
+  return {
+    objects: chunks.map((c) => c.mesh),
+    refresh(ax, az, bx, bz) {
+      for (const c of chunks) if (Math.abs(c.x - (ax + bx) / 2) < (span + bx - ax) / 2 && Math.abs(c.z - (az + bz) / 2) < (span + bz - az) / 2) index(c);
+      this.update(eye);
+    },
+    update(at) {
+      eye = at;
+      for (const c of chunks) c.mesh.visible = !!c.mesh.geometry.index?.count && (c.x - at.x) ** 2 + (c.z - at.z) ** 2 < LAND_SEEN * LAND_SEEN;
+    },
+    dispose() {
+      for (const c of chunks) c.mesh.geometry.dispose();
+      material.dispose();
+      none.dispose();
+      field.dispose();
     },
   };
 }

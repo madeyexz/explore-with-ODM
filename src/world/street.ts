@@ -124,9 +124,15 @@ export interface StreetView {
   dispose(): void;
 }
 
-export function createStreet(spots: StreetSpots, roofs: RoofSpots, walls: BuildingsView, uniforms: CityUniforms, leafMap: THREE.Texture, lite: boolean): StreetView {
+/** `shapes`: where the shapes are kept for the next call, which an island's tiles share; they are then not disposed. */
+export function createStreet(spots: StreetSpots, roofs: RoofSpots, walls: BuildingsView, uniforms: CityUniforms, leafMap: THREE.Texture, lite: boolean, shapes?: Map<string, unknown>): StreetView {
   const scatters: Scatter[] = [], trash: { dispose(): void }[] = [];
   const keep = <T extends { dispose(): void }>(o: T): T => { trash.push(o); return o; };
+  const made = <T extends object>(key: string, make: () => T): T => {
+    if (!shapes) return make();
+    if (!shapes.has(key)) shapes.set(key, make());
+    return shapes.get(key) as T;
+  };
   const vertexHead = 'attribute vec2 aSurf;\nvarying vec2 vSurf;\nvarying vec3 vLocal;\nvarying vec3 vLocalN;\n', vertex = '#ifdef USE_INSTANCING_COLOR\nif (min(color.r, min(color.g, color.b)) < 0.995) vColor.rgb = color.rgb;\n#endif\nvSurf = aSurf; vLocalN = normal; vLocal = position; vLocal *= vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));';
   const solid = keep(cityMaterial(uniforms, { key: 'prop', vertexHead, vertex, head: PROP_HEAD, colour: PROP_COLOUR }, { vertexColors: true }));
   const leafy = { vertexColors: true, map: leafMap, alphaTest: 0.45, side: THREE.DoubleSide, alphaToCoverage: !lite,
@@ -143,29 +149,28 @@ export function createStreet(spots: StreetSpots, roofs: RoofSpots, walls: Buildi
   };
   const k = lite ? 0.55 : 1;
   const put = (name: string, list: Spot[], shape: THREE.BufferGeometry, range: Range, most: number, plain?: THREE.BufferGeometry, shadows = true) => {
-    keep(shape);
-    if (plain) keep(plain);
+    if (!shapes) { keep(shape); if (plain) keep(plain); }
     if (!list.length) return;
     scatters.push(new Scatter(`city-${name}`, list, shape, solid, { near: range.near * k, far: range.far * k }, most, plain && { shape: plain, ...folded(false) }, shadows));
   };
-  for (const kind of ['saloon', 'estate', 'van'] as const) put(kind, spots.cars[kind], carShape(kind), { near: 70, far: 300 }, 130, carShape(kind, true));
-  put('lamps', spots.lamps, lampShape(), { near: 330, far: 0 }, 420);
-  put('signals', spots.signals, signalShape(), { near: 260, far: 0 }, 160);
-  put('hydrants', spots.hydrants, hydrantShape(), { near: 90, far: 0 }, 60);
-  put('bins', spots.bins, binShape(), { near: 130, far: 0 }, 60);
-  put('awnings', walls.awnings, awningShape(), { near: 330, far: 0 }, 900);
-  put('escapes', walls.escapes, escapeShape(), { near: 170, far: 0 }, 260);
-  put('tanks', roofs.tanks, tankShape(), { near: 200, far: 1500 }, 120, tankShape(true));
-  put('units', roofs.units, unitShape(), { near: 150, far: 1100 }, 420, unitShape(true));
-  put('huts', roofs.huts, hutShape(), { near: 150, far: 1100 }, 300, hutShape(true));
+  for (const kind of ['saloon', 'estate', 'van'] as const) put(kind, spots.cars[kind], made(`carShape-${kind}`, () => carShape(kind)), { near: 70, far: 300 }, 130, made(`carShape-${kind}-true`, () => carShape(kind, true)));
+  put('lamps', spots.lamps, made(`lampShape-`, () => lampShape()), { near: 330, far: 0 }, 420);
+  put('signals', spots.signals, made(`signalShape-`, () => signalShape()), { near: 260, far: 0 }, 160);
+  put('hydrants', spots.hydrants, made(`hydrantShape-`, () => hydrantShape()), { near: 90, far: 0 }, 60);
+  put('bins', spots.bins, made(`binShape-`, () => binShape()), { near: 130, far: 0 }, 60);
+  put('awnings', walls.awnings, made(`awningShape-`, () => awningShape()), { near: 330, far: 0 }, 900);
+  put('escapes', walls.escapes, made(`escapeShape-`, () => escapeShape()), { near: 170, far: 0 }, 260);
+  put('tanks', roofs.tanks, made(`tankShape-`, () => tankShape()), { near: 200, far: 1500 }, 120, made(`tankShape-true`, () => tankShape(true)));
+  put('units', roofs.units, made(`unitShape-`, () => unitShape()), { near: 150, far: 1100 }, 420, made(`unitShape-true`, () => unitShape(true)));
+  put('huts', roofs.huts, made(`hutShape-`, () => hutShape()), { near: 150, far: 1100 }, 300, made(`hutShape-true`, () => hutShape(true)));
 
   // two shapes of tree, each a full one near by and a few big cards further off
   const plainWood = folded(true), halves = [0, 1].map((h) => spots.trees.filter((_, i) => i % 2 === h));
   const range = { near: 70 * k, far: 1500 * k };
   halves.forEach((list, h) => {
     if (!list.length) return;
-    const full = treeShape(h + 1), far = treeShape(h + 3, true);
-    keep(full.wood); keep(full.leaves); keep(far.leaves); far.wood.dispose();
+    const full = made(`tree-${h}`, () => treeShape(h + 1)), far = made(`tree-far-${h}`, () => { const t = treeShape(h + 3, true); t.wood.dispose(); return t; });
+    if (!shapes) { keep(full.wood); keep(full.leaves); keep(far.leaves); }
     scatters.push(new Scatter('city-trunks', list, full.wood, solid, range, 220));
     scatters.push(new Scatter('city-trees', list, full.leaves, leaf, range, 220, { shape: far.leaves, ...plainWood }));
   });

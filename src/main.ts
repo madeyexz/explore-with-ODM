@@ -10,9 +10,11 @@ import { createCourier } from './player/courier';
 import type { BodyPose, CityData, Point3 } from './types';
 import { showCityChoice } from './ui/city-choice';
 import { createCityMap } from './ui/city-map';
+import { createAtlas } from './ui/island-map';
 import { createHud } from './ui/hud';
 import { createCityView } from './world/city-view';
 import { createCollider } from './world/collider';
+import { createIsland } from './world/island';
 
 const SCORE = { core: 100, felled: 250, wave: 200 };
 const HEAL = 40; // health back for a cleared wave
@@ -38,11 +40,15 @@ async function begin(town: City): Promise<void> {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(68, 1, 0.2, 4000);
 
-  const response = await fetch(`${import.meta.env.BASE_URL}city/${town.map}.json`);
-  if (!response.ok) throw new Error(`the map did not load (${response.status})`);
-  const data = (await response.json()) as CityData;
-  const collider = createCollider(data);
-  const city = await createCityView(data, scene, { lite });
+  // an island loads in tiles round the courier; any other city at once
+  const island = town.island ? await createIsland(`${import.meta.env.BASE_URL}city/${town.map}/`, scene, { lite }) : null;
+  const data = island?.data ?? await (async () => {
+    const response = await fetch(`${import.meta.env.BASE_URL}city/${town.map}.json`);
+    if (!response.ok) throw new Error(`the map did not load (${response.status})`);
+    return (await response.json()) as CityData;
+  })();
+  const collider = island?.collider ?? createCollider(data);
+  const city = island ?? await createCityView(data, scene, { lite });
   const courier = await createCourier(scene);
   const sound = createSound();
   const hud = createHud(document.querySelector<HTMLElement>('#ui')!);
@@ -75,6 +81,7 @@ async function begin(town: City): Promise<void> {
 
   /** The nearest spot to (x, z) with room to stand: in the street, or with `roofs` on whatever is topmost there. */
   function open(x: number, z: number, roofs = false): Point3 {
+    if (island) ({ x, z } = island.ashore(x, z));
     const p = { x, y: 0, z };
     for (let r = 0; r < 3000; r += 2) for (let a = 0; a < Math.PI * 2; a += 0.4) {
       p.x = x + Math.cos(a) * r; p.z = z + Math.sin(a) * r;
@@ -115,7 +122,8 @@ async function begin(town: City): Promise<void> {
 
   /** Open water: back to the last dry ground, for a price (none again while the last harm is fresh). */
   function soak(): void {
-    stand({ ...dry });
+    // on an island the last dry ground may be far behind, where the tiles are let go: the nearest land instead
+    stand(island && Math.hypot(dry.x - pose.x, dry.z - pose.z) > 400 ? open(pose.x, pose.z) : { ...dry });
     if (safe <= 0) { health = Math.max(0, health - SOAKED); safe = SAFE; }
     hud.flash('hurt');
     hud.hint('Keep out of the water');
@@ -147,17 +155,25 @@ async function begin(town: City): Promise<void> {
     input.lock();
   });
 
+  let going = false; // an island's place is loading
   const map = createCityMap(document.querySelector<HTMLElement>('#ui')!, town, data, {
     land(x, z) {
       const at = open(x, z, true), up = at.y - collider.groundHeight(at.x, at.z);
       return { at, up: up > 0.5 ? up : 0 };
     },
-    go(at) {
+    async go(at) {
+      if (island) { // far off, the roofs are not loaded yet: load them, then look for a spot again
+        if (going) return;
+        going = true;
+        await island.ready(at.x, at.z).finally(() => { going = false; });
+        at = open(at.x, at.z, true);
+      }
       stand(at);
       safe = Math.max(safe, SAFE);
       resume();
     },
     leave: resume,
+    atlas: island ? createAtlas(`${import.meta.env.BASE_URL}city/${town.map}/`, island.index) : undefined,
   });
 
   /** Stops the game and shows the map. */
@@ -345,7 +361,7 @@ async function begin(town: City): Promise<void> {
   const tick = (dt: number) => draw(Math.min(0.1, dt));
   if (import.meta.env.DEV) {
     // for the checks in a browser without a GPU: they step the clock themselves
-    Object.assign(window, { __game: { tick, input, hollows, renderer, pose, get gear() { return gear; }, get state() { return state; }, get stats() { return { health, wave, score, best, rest }; }, play() { reset(); state = 'play'; hud.screen(null); }, hold: false } });
+    Object.assign(window, { __game: { tick, input, hollows, renderer, pose, island, collider, get gear() { return gear; }, get state() { return state; }, get stats() { return { health, wave, score, best, rest }; }, play() { reset(); state = 'play'; hud.screen(null); }, hold: false } });
   }
   let last = performance.now();
   renderer.setAnimationLoop((now) => {

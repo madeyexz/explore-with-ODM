@@ -1,7 +1,7 @@
 """Downloads what tools/build_osm_city.py needs for a city into data/overture: map tables and terrain tiles.
 
 Overture Maps (buildings and roads: ODbL 1.0, from OpenStreetMap and others) and the Terrain Tiles on AWS.
-Usage: python tools/fetch_city.py san-francisco|taipei
+Usage: python tools/fetch_city.py san-francisco|taipei|singapore. For an island (cities.ISLAND) everything in its box comes.
 """
 import math
 import os
@@ -10,17 +10,23 @@ import urllib.request
 
 import duckdb
 
-from cities import CITIES, FAR
+from cities import CITIES, FAR, ISLAND
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE = '2026-12-16.0'
 name = sys.argv[1]
-lon, lat = CITIES[name]['centre']
+CITY = CITIES.get(name) or ISLAND[name]
+lon, lat = CITY['centre']
 out = f'{ROOT}/data/overture/{name}'
 os.makedirs(f'{out}/terrain', exist_ok=True)
 
 
 def box(metres):
+    if 'box' in CITY:  # an island: all of its box, and for the far land 4 km more
+        w, s, e, n = CITY['box']
+        more = 0 if metres == NEAR else 4000
+        dy, dx = more / 110900, more / (111320 * math.cos(math.radians(lat)))
+        return w - dx, s - dy, e + dx, n + dy
     dy, dx = metres / 110900, metres / (111320 * math.cos(math.radians(lat)))
     return lon - dx, lat - dy, lon + dx, lat + dy
 

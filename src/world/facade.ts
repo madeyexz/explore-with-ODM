@@ -468,13 +468,21 @@ function outset(p: number[], d: number): number[] {
 
 /** `street(x, z, nx, nz)`: whether the wall there, facing (nx, nz), stands on a pavement. */
 export function createBuildings(data: CityData, uniforms: CityUniforms, lite: boolean, street: (x: number, z: number, nx: number, nz: number) => boolean): BuildingsView {
+  const steps = createBuildingsSteps(data, uniforms, lite, street);
+  for (;;) { const r = steps.next(); if (r.done) return r.value; }
+}
+
+/** createBuildings, in small pieces: each `yield` is a place where it may wait for the next frame. */
+export function* createBuildingsSteps(data: CityData, uniforms: CityUniforms, lite: boolean, street: (x: number, z: number, nx: number, nz: number) => boolean): Generator<void, BuildingsView> {
   const cells = new Map<number, Volume[]>();
   // walls that stand in the same plane as a taller part of the same building, which would flicker against each other
   const spans = new Map<string, number[]>();
   const edge = (p: number[], i: number) => { const j = (i + 2) % p.length; return `${p[i]},${p[i + 1]},${p[j]},${p[j + 1]}`; };
   const bottom = (b: BuildingRow) => b.b > 0 ? b.g + b.b : b.g - SKIRT;
   const beyond = data.far.buildings, plain = new Set(beyond);
+  let done = 0;
   for (const b of [...data.buildings, ...beyond]) {
+    if (++done % 64 === 0) yield;
     const p = outlineOf(b.r);
     if (!p || !(b.t > b.b)) continue;
     let x = 0, z = 0;
@@ -500,6 +508,7 @@ export function createBuildings(data: CityData, uniforms: CityUniforms, lite: bo
   for (const volumes of cells.values()) {
     const mesh = new Mesher(), look = mesh.look;
     for (const { b, p, roof } of volumes) {
+      if (++done % 12 === 0) yield;
       const n = p.length, y0 = bottom(b), y1 = b.g + b.t, seed = b.q ?? hash2(p[0], p[1]);
       const f = facadeOf(b, seed), size = b.t - b.b;
       const shops = b.b > 0 ? 0 : STREET_FLOOR, rim = plain.has(b) ? 0 : size > 9 ? (f.type === CURTAIN ? 0.7 : 1) : size > 4.5 ? 0.5 : 0;

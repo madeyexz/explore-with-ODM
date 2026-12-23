@@ -2,6 +2,7 @@
 import './hud.css';
 import type { City } from '../cities';
 import type { CityData, GroundClass, Point3 } from '../types';
+import type { Atlas } from './island-map';
 
 interface Spot { x: number; z: number }
 export interface CityMapView {
@@ -13,6 +14,8 @@ interface Hooks {
   land(x: number, z: number): { at: Point3; up: number };
   go(at: Point3): void;
   leave(): void;
+  /** An island's pictures, which the map is drawn from instead of `data`, and which the wheel enlarges. */
+  atlas?: Atlas;
 }
 
 const WIDE = 1600; // pixels of the picture, enough for a dense screen
@@ -45,7 +48,8 @@ function paint(canvas: HTMLCanvasElement, data: CityData): void {
 }
 
 export function createCityMap(root: HTMLElement, town: City, data: CityData, hooks: Hooks): CityMapView {
-  const [x0, z0, x1, z1] = data.bounds;
+  const full = data.bounds;
+  let [x0, z0, x1, z1] = full; // the part in view
   const view = document.createElement('section');
   view.className = 'sw-hud sw-map';
   view.hidden = true;
@@ -70,7 +74,8 @@ export function createCityMap(root: HTMLElement, town: City, data: CityData, hoo
 
   const get = <T extends Element = HTMLElement>(selector: string) => view.querySelector<T>(selector)!;
   const sheet = get('.sw-map-sheet'), canvas = get<HTMLCanvasElement>('canvas'), you = get<SVGElement>('svg.sw-map-you'), dots = get('.sw-map-hollows'), spot = get('.sw-map-spot'), close = get<HTMLButtonElement>('button');
-  const put = (e: HTMLElement | SVGElement, x: number, z: number) => { e.style.left = `${(x - x0) / (x1 - x0) * 100}%`; e.style.top = `${(z - z0) / (z1 - z0) * 100}%`; };
+  const placed = new Map<HTMLElement | SVGElement, [number, number]>(); // where each marker is, to move it when the view does
+  const put = (e: HTMLElement | SVGElement, x: number, z: number) => { placed.set(e, [x, z]); e.style.left = `${(x - x0) / (x1 - x0) * 100}%`; e.style.top = `${(z - z0) / (z1 - z0) * 100}%`; };
 
   /** Shows where a click there would lead. */
   function preview(x: number, z: number): void {
@@ -98,13 +103,33 @@ export function createCityMap(root: HTMLElement, town: City, data: CityData, hoo
     get('.sw-map-places').append(place);
   }
   close.addEventListener('click', hooks.leave);
+  /** Draws the part in view, and puts the markers and the places that show at this size on it. */
+  const draw = () => {
+    if (hooks.atlas) hooks.atlas.paint(canvas, [x0, z0, x1, z1]);
+    else paint(canvas, data);
+    for (const [e, [x, z]] of placed) if (e.isConnected) put(e, x, z); else placed.delete(e);
+    const zoom = (full[2] - full[0]) / (x1 - x0);
+    get('.sw-map-places').querySelectorAll<HTMLElement>('button').forEach((b, i) => { b.hidden = (town.places[i][3] ?? 1) > zoom; });
+  };
+  // the wheel enlarges an island's map round the pointer; what is out of view then stays hidden
+  if (hooks.atlas) sheet.style.overflow = 'hidden';
+  sheet.addEventListener('wheel', (e) => {
+    if (!hooks.atlas) return;
+    e.preventDefault();
+    const [px, pz] = point(e), wide = full[2] - full[0], deep = full[3] - full[1];
+    const k = Math.min(wide, Math.max(wide / hooks.atlas.zoom, (x1 - x0) * Math.exp(e.deltaY * 0.0015))) / (x1 - x0);
+    const w = (x1 - x0) * k, h = (z1 - z0) * k;
+    x0 = Math.min(full[2] - w, Math.max(full[0], px - (px - x0) * k)); z0 = Math.min(full[3] - h, Math.max(full[1], pz - (pz - z0) * k));
+    x1 = x0 + w; z1 = z0 + Math.min(h, deep);
+    spot.hidden = true;
+    draw();
+  }, { passive: false });
   const press = (e: KeyboardEvent) => { if (e.code === 'KeyM' && !e.repeat) hooks.leave(); };
   const release = (e: KeyboardEvent) => { if (e.code === 'Escape') hooks.leave(); }; // while Esc is down the browser takes the mouse back
 
   let painted = false;
   return {
     show(here, hollows) {
-      if (!painted) { paint(canvas, data); painted = true; }
       put(you, here.x, here.z);
       you.style.rotate = `${Math.PI - here.yaw}rad`;
       dots.replaceChildren(...hollows.map((h) => {
@@ -115,6 +140,7 @@ export function createCityMap(root: HTMLElement, town: City, data: CityData, hoo
       }));
       spot.hidden = true;
       view.hidden = false;
+      if (!painted || hooks.atlas) { draw(); painted = true; }
       addEventListener('keydown', press);
       addEventListener('keyup', release);
       close.focus({ preventScroll: true });
